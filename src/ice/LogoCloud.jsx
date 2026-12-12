@@ -119,6 +119,9 @@ export default function LogoCloud({ scroll, stops, shape, gap, count = 4500 }) {
   const group = useRef();
   const points = useRef();
   const smooth = useRef(0);
+  const lean = useRef(new THREE.Vector2());
+  const ray = useMemo(() => new THREE.Ray(), []);
+  const inverse = useMemo(() => new THREE.Matrix4(), []);
   const targets = useMemo(() => {
     const t = { sphere: sphere(count) };
     [...Object.keys(PATHS), ...Object.keys(DRAW)].forEach((n) => (t[n] = sample(n, count)));
@@ -136,31 +139,65 @@ export default function LogoCloud({ scroll, stops, shape, gap, count = 4500 }) {
     return new THREE.CanvasTexture(c);
   }, []);
 
-  useFrame(({ clock }, d) => {
+  useFrame(({ clock, pointer, camera, raycaster }, d) => {
     smooth.current += (scroll.current - smooth.current) * ease(d, 4);
     const at = Math.max(0, Math.min(stops.length - 1, smooth.current));
     const a = Math.floor(at), b = Math.min(stops.length - 1, a + 1), f = at - a;
     const now = stops[Math.round(at)];
     const mix = (key) => stops[a][key] + (stops[b][key] - stops[a][key]) * f;
 
-    group.current.position.set(mix('x'), -at * gap + mix('y') + Math.sin(clock.elapsedTime * 0.8) * 0.18, 0);
+    const name = now.logo === 'contact' ? shape : now.logo;
+    const loose = name === 'sphere'; // only the sphere plays with the mouse
+    lean.current.x += ((loose ? pointer.x : 0) - lean.current.x) * ease(d, 3);
+    lean.current.y += ((loose ? pointer.y : 0) - lean.current.y) * ease(d, 3);
+    const lx = lean.current.x, ly = lean.current.y;
+    const t = clock.elapsedTime;
+
+    group.current.position.set(mix('x') + lx * 0.5, -at * gap + mix('y') + Math.sin(t * 0.8) * 0.18 + ly * 0.35, 0);
     group.current.scale.setScalar(Math.max(0.01, mix('size')));
     group.current.visible = at > 0.3; // the igloo has the first screen to itself
+    points.current.rotation.y = loose ? t * 0.25 + lx * 1.6 : Math.sin(t * 0.7) * 0.4;
+    points.current.rotation.x = -ly * 0.9;
 
-    const name = now.logo === 'contact' ? shape : now.logo;
+    // the mouse ray in the cloud's own space, so particles can move out of its way
+    if (loose) {
+      points.current.updateWorldMatrix(true, false);
+      raycaster.setFromCamera(pointer, camera);
+      ray.copy(raycaster.ray).applyMatrix4(inverse.copy(points.current.matrixWorld).invert());
+    }
+    const o = ray.origin, v = ray.direction;
+    const reach = 0.24, force = 0.2;
+
     const goal = targets[name] || targets.sphere;
     const geo = points.current.geometry.attributes;
     const k = ease(d, 6);
     // particles burst apart while travelling between two stops
     const burst = Math.sin(f * Math.PI) * 0.45;
-    for (let i = 0; i < count * 3; i++) {
-      geo.position.array[i] += (goal.pos[i] + (rand(i) - 0.5) * burst - geo.position.array[i]) * k;
-      geo.color.array[i] += (goal.col[i] - geo.color.array[i]) * k;
+    for (let i = 0; i < count * 3; i += 3) {
+      let x = goal.pos[i] + (rand(i) - 0.5) * burst;
+      let y = goal.pos[i + 1] + (rand(i + 1) - 0.5) * burst;
+      let z = goal.pos[i + 2] + (rand(i + 2) - 0.5) * burst;
+      if (loose) {
+        const along = (x - o.x) * v.x + (y - o.y) * v.y + (z - o.z) * v.z;
+        const dx = x - o.x - v.x * along, dy = y - o.y - v.y * along, dz = z - o.z - v.z * along;
+        const dist = Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (dist < reach && dist > 1e-4) {
+          const push = ((1 - dist / reach) * force) / dist;
+          x += dx * push;
+          y += dy * push;
+          z += dz * push;
+        }
+      }
+      const p = geo.position.array, c = geo.color.array;
+      p[i] += (x - p[i]) * k;
+      p[i + 1] += (y - p[i + 1]) * k;
+      p[i + 2] += (z - p[i + 2]) * k;
+      c[i] += (goal.col[i] - c[i]) * k;
+      c[i + 1] += (goal.col[i + 1] - c[i + 1]) * k;
+      c[i + 2] += (goal.col[i + 2] - c[i + 2]) * k;
     }
     geo.position.needsUpdate = true;
     geo.color.needsUpdate = true;
-    const t = clock.elapsedTime;
-    points.current.rotation.y = name === 'sphere' ? t * 0.25 : Math.sin(t * 0.7) * 0.4;
   });
 
   return (
